@@ -7,12 +7,23 @@ const activeVisitors = new Map();
 
 const BlockedIP = require('../models/blockedIp.model');
 const VisitorLog = require('../models/visitorLog.model');
+const VisitorSession = require('../models/visitorSession.model');
 const authMiddleware = require('../middleware/auth.middleware');
 const checkRole = require('../middleware/role.middleware');
+const {
+    getVnDateKey,
+    shiftDateKey,
+    shiftMonthKey,
+    getDaysInMonth,
+    getWeekStartKey,
+    classifyDevice,
+    buildAnalyticsBuckets
+} = require('../utils/visitorAnalytics');
 
 // In-memory cache for IP locations & DB write throttling to avoid redundant DB/API calls
 const ipGeoCache = new Map();
 const lastDbWriteMap = new Map();
+const sessionSyncCache = new Map();
 
 const isPrivateIp = (ip) => {
     if (!ip) return true;
@@ -60,14 +71,49 @@ async function getIpLocation(ip) {
     return fallback;
 }
 
+const aggregatePeriodSummary = async (startDateKey, endDateKey) => {
+    const [res] = await VisitorSession.aggregate([
+        { $match: { dateKey: { $gte: startDateKey, $lte: endDateKey } } },
+        {
+            $group: {
+                _id: null,
+                sessions: { $sum: 1 },
+                pageViews: { $sum: { $ifNull: ['$pageViews', 1] } },
+                visitorSet: { $addToSet: '$visitorKey' },
+                customerSet: {
+                    $addToSet: {
+                        $cond: [{ $eq: ['$isCustomer', true] }, '$visitorKey', '$$REMOVE']
+                    }
+                }
+            }
+        }
+    ]);
+
+    if (!res) {
+        return { sessions: 0, uniqueVisitors: 0, customers: 0, guests: 0, pageViews: 0 };
+    }
+
+    const uniqueVisitors = Array.isArray(res.visitorSet) ? res.visitorSet.length : 0;
+    const customers = Array.isArray(res.customerSet) ? res.customerSet.length : 0;
+    return {
+        sessions: res.sessions || 0,
+        uniqueVisitors,
+        customers,
+        guests: Math.max(0, uniqueVisitors - customers),
+        pageViews: res.pageViews || 0
+    };
+};
+
 // Endpoint for frontend website to send heartbeats
 router.post('/heartbeat', async (req, res) => {
     try {
-        const { sessionId, device, page, username } = req.body;
+        const { sessionId, visitorId, device, page, username } = req.body;
         if (!sessionId) {
             return res.status(400).json({ status: 'error', message: 'Missing sessionId' });
         }
         const now = Date.now();
+        const nowDate = new Date(now);
+        const dateKey = getVnDateKey(nowDate);
         
         let ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress || req.ip;
         if (ip && ip.includes(',')) ip = ip.split(',')[0].trim();
@@ -76,13 +122,17 @@ router.post('/heartbeat', async (req, res) => {
 
         const geo = await getIpLocation(ip);
         const userDisplayName = username || 'Khách vãng lai';
+        const resolvedDevice = device || req.headers['user-agent'] || 'Unknown Device';
+        const cleanPage = (typeof page === 'string' && page.trim()) ? page.trim().slice(0, 200) : '/';
+        const isCustomer = Boolean(userDisplayName && userDisplayName !== 'Khách vãng lai');
+        const visitorKey = (typeof visitorId === 'string' && visitorId.trim()) ? visitorId.trim() : ip;
 
         if (activeVisitors.has(sessionId)) {
             const visitor = activeVisitors.get(sessionId);
             visitor.lastHeartbeat = now;
-            visitor.page = page || visitor.page;
+            visitor.page = cleanPage || visitor.page;
             if (device) visitor.device = device;
-            if (userDisplayName && userDisplayName !== 'Khách vãng lai') visitor.username = userDisplayName;
+            if (isCustomer) visitor.username = userDisplayName;
             visitor.city = geo.city;
             visitor.country = geo.country;
             visitor.countryCode = geo.countryCode;
@@ -93,8 +143,8 @@ router.post('/heartbeat', async (req, res) => {
             activeVisitors.set(sessionId, {
                 id: sessionId,
                 ip,
-                device: device || req.headers['user-agent'] || 'Unknown Device',
-                page: page || '/',
+                device: resolvedDevice,
+                page: cleanPage,
                 username: userDisplayName,
                 city: geo.city,
                 country: geo.country,
@@ -113,6 +163,68 @@ router.post('/heartbeat', async (req, res) => {
             }
         });
 
+        // Track daily session & unique visitor for day/week/month aggregation
+        const sessionCacheKey = `${dateKey}:${sessionId}`;
+        const cachedSession = sessionSyncCache.get(sessionCacheKey);
+        const pageChanged = !cachedSession || cachedSession.lastPage !== cleanPage;
+        const upgradedToCustomer = Boolean(isCustomer && (!cachedSession || !cachedSession.isCustomer));
+        const shouldSyncSession = !cachedSession || pageChanged || upgradedToCustomer || (now - cachedSession.lastSync > 60000);
+
+        if (shouldSyncSession) {
+            sessionSyncCache.set(sessionCacheKey, {
+                lastPage: cleanPage,
+                isCustomer: Boolean(isCustomer || cachedSession?.isCustomer),
+                lastSync: now
+            });
+            if (sessionSyncCache.size > 5000) {
+                sessionSyncCache.forEach((_, k) => {
+                    if (!k.startsWith(dateKey)) sessionSyncCache.delete(k);
+                });
+            }
+
+            try {
+                const updateDoc = {
+                    $set: {
+                        visitorKey,
+                        ip,
+                        device: resolvedDevice,
+                        city: geo.city,
+                        country: geo.country,
+                        lastPage: cleanPage,
+                        lastSeen: nowDate
+                    },
+                    $inc: {
+                        heartbeatCount: 1,
+                        ...(cachedSession && pageChanged ? { pageViews: 1 } : {})
+                    },
+                    $addToSet: { pages: cleanPage },
+                    $setOnInsert: {
+                        dateKey,
+                        sessionId,
+                        firstSeen: nowDate,
+                        ...(cachedSession ? {} : { pageViews: 1 })
+                    }
+                };
+                if (isCustomer) {
+                    updateDoc.$set.username = userDisplayName;
+                    updateDoc.$set.isCustomer = true;
+                } else {
+                    updateDoc.$setOnInsert.username = userDisplayName;
+                    updateDoc.$setOnInsert.isCustomer = false;
+                }
+
+                await VisitorSession.findOneAndUpdate(
+                    { dateKey, sessionId },
+                    updateDoc,
+                    { upsert: true, new: true }
+                );
+            } catch (sessErr) {
+                if (sessErr.code !== 11000) {
+                    console.error("Error saving VisitorSession:", sessErr.message);
+                }
+            }
+        }
+
         // Database log (throttled: only write to MongoDB once every 60s per IP to reduce I/O load)
         const lastDbWrite = lastDbWriteMap.get(ip) || 0;
         if (now - lastDbWrite > 60000) {
@@ -123,8 +235,8 @@ router.post('/heartbeat', async (req, res) => {
                     log.visitCount = (log.visitCount || 0) + 1;
                     log.lastSeen = new Date();
                     log.device = device || log.device;
-                    log.page = page || log.page;
-                    if (userDisplayName && userDisplayName !== 'Khách vãng lai') {
+                    log.page = cleanPage || log.page;
+                    if (isCustomer) {
                         log.username = userDisplayName;
                     }
                     log.city = geo.city;
@@ -137,8 +249,8 @@ router.post('/heartbeat', async (req, res) => {
                     await VisitorLog.create({
                         ip,
                         sessionId,
-                        device: device || req.headers['user-agent'] || 'Unknown Device',
-                        page: page || '/',
+                        device: resolvedDevice,
+                        page: cleanPage,
                         username: userDisplayName,
                         city: geo.city,
                         country: geo.country,
@@ -163,10 +275,15 @@ router.post('/heartbeat', async (req, res) => {
 // Endpoint for stats summary (Optimized with MongoDB Aggregation)
 router.get('/stats', async (req, res) => {
     try {
+        const now = new Date();
         const startOfToday = new Date();
         startOfToday.setHours(0, 0, 0, 0);
 
-        const [summaryAgg, todayVisits, countryAgg] = await Promise.all([
+        const todayKey = getVnDateKey(now);
+        const weekStartKey = getWeekStartKey(todayKey);
+        const monthStartKey = `${todayKey.slice(0, 7)}-01`;
+
+        const [summaryAgg, todayIpVisits, countryAgg, todaySessSummary, weekSessSummary, monthSessSummary] = await Promise.all([
             VisitorLog.aggregate([
                 {
                     $group: {
@@ -186,7 +303,10 @@ router.get('/stats', async (req, res) => {
                 },
                 { $sort: { count: -1 } },
                 { $limit: 5 }
-            ])
+            ]),
+            aggregatePeriodSummary(todayKey, todayKey),
+            aggregatePeriodSummary(weekStartKey, todayKey),
+            aggregatePeriodSummary(monthStartKey, todayKey)
         ]);
 
         const totalVisits = summaryAgg[0]?.totalVisits || 0;
@@ -201,9 +321,217 @@ router.get('/stats', async (req, res) => {
             data: {
                 totalVisits,
                 uniqueIpsCount,
-                todayVisits,
+                todayVisits: Math.max(todaySessSummary.sessions, todayIpVisits),
+                todaySessions: todaySessSummary.sessions,
+                todayUniqueVisitors: todaySessSummary.uniqueVisitors,
+                todayCustomers: todaySessSummary.customers,
+                todayPageViews: todaySessSummary.pageViews,
+                weekSessions: weekSessSummary.sessions,
+                weekUniqueVisitors: weekSessSummary.uniqueVisitors,
+                monthSessions: monthSessSummary.sessions,
+                monthUniqueVisitors: monthSessSummary.uniqueVisitors,
                 activeOnline: activeVisitors.size,
                 topCountries
+            }
+        });
+    } catch (err) {
+        res.status(500).json({ status: 'error', message: err.message });
+    }
+});
+
+// Endpoint tổng hợp lượt truy cập theo ngày / tuần / tháng
+router.get('/analytics', authMiddleware, async (req, res) => {
+    try {
+        const granularity = ['day', 'week', 'month'].includes(req.query.granularity)
+            ? req.query.granularity
+            : 'day';
+        const now = new Date();
+        const todayKey = getVnDateKey(now);
+        const yesterdayKey = shiftDateKey(todayKey, -1);
+
+        const thisWeekStart = getWeekStartKey(todayKey);
+        const lastWeekStart = shiftDateKey(thisWeekStart, -7);
+        const lastWeekEnd = shiftDateKey(thisWeekStart, -1);
+
+        const thisMonthKey = todayKey.slice(0, 7);
+        const lastMonthKey = shiftMonthKey(thisMonthKey, -1);
+        const thisMonthStart = `${thisMonthKey}-01`;
+        const thisMonthEnd = `${thisMonthKey}-${String(getDaysInMonth(thisMonthKey)).padStart(2, '0')}`;
+        const lastMonthStart = `${lastMonthKey}-01`;
+        const lastMonthEnd = `${lastMonthKey}-${String(getDaysInMonth(lastMonthKey)).padStart(2, '0')}`;
+
+        const { startDateKey, endDateKey, buckets } = buildAnalyticsBuckets(
+            granularity,
+            { range: req.query.range, month: req.query.month },
+            now
+        );
+
+        const rangeMatch = { dateKey: { $gte: startDateKey, $lte: endDateKey } };
+
+        const timelinePipeline = granularity === 'week'
+            ? VisitorSession.aggregate([
+                { $match: rangeMatch },
+                {
+                    $group: {
+                        _id: { dateKey: '$dateKey', visitorKey: '$visitorKey' },
+                        sessions: { $sum: 1 },
+                        pageViews: { $sum: { $ifNull: ['$pageViews', 1] } },
+                        isCustomer: { $max: { $cond: [{ $eq: ['$isCustomer', true] }, 1, 0] } }
+                    }
+                }
+            ])
+            : VisitorSession.aggregate([
+                { $match: rangeMatch },
+                {
+                    $group: {
+                        _id: granularity === 'month' ? { $substrBytes: ['$dateKey', 0, 7] } : '$dateKey',
+                        sessions: { $sum: 1 },
+                        pageViews: { $sum: { $ifNull: ['$pageViews', 1] } },
+                        visitorSet: { $addToSet: '$visitorKey' },
+                        customerSet: {
+                            $addToSet: {
+                                $cond: [{ $eq: ['$isCustomer', true] }, '$visitorKey', '$$REMOVE']
+                            }
+                        }
+                    }
+                }
+            ]);
+
+        const [
+            todaySummary,
+            yesterdaySummary,
+            thisWeekSummary,
+            lastWeekSummary,
+            thisMonthSummary,
+            lastMonthSummary,
+            rangeTotalSummary,
+            timelineAgg,
+            topPagesAgg,
+            devicesAgg
+        ] = await Promise.all([
+            aggregatePeriodSummary(todayKey, todayKey),
+            aggregatePeriodSummary(yesterdayKey, yesterdayKey),
+            aggregatePeriodSummary(thisWeekStart, todayKey),
+            aggregatePeriodSummary(lastWeekStart, lastWeekEnd),
+            aggregatePeriodSummary(thisMonthStart, thisMonthEnd),
+            aggregatePeriodSummary(lastMonthStart, lastMonthEnd),
+            aggregatePeriodSummary(startDateKey, endDateKey),
+            timelinePipeline,
+            VisitorSession.aggregate([
+                { $match: rangeMatch },
+                { $unwind: '$pages' },
+                { $group: { _id: '$pages', sessions: { $sum: 1 } } },
+                { $sort: { sessions: -1 } },
+                { $limit: 8 }
+            ]),
+            VisitorSession.aggregate([
+                { $match: rangeMatch },
+                { $group: { _id: { $ifNull: ['$device', 'Unknown'] }, count: { $sum: 1 } } }
+            ])
+        ]);
+
+        const bucketStatsMap = new Map();
+
+        if (granularity === 'week') {
+            const weekCollectors = new Map();
+            buckets.forEach((b) => {
+                weekCollectors.set(b.key, {
+                    sessions: 0,
+                    pageViews: 0,
+                    visitors: new Set(),
+                    customers: new Set()
+                });
+            });
+
+            timelineAgg.forEach((row) => {
+                const wKey = getWeekStartKey(row._id.dateKey);
+                const col = weekCollectors.get(wKey);
+                if (!col) return;
+                col.sessions += row.sessions || 0;
+                col.pageViews += row.pageViews || 0;
+                col.visitors.add(row._id.visitorKey);
+                if (row.isCustomer === 1) {
+                    col.customers.add(row._id.visitorKey);
+                }
+            });
+
+            weekCollectors.forEach((col, wKey) => {
+                const uniqueVisitors = col.visitors.size;
+                const customers = col.customers.size;
+                bucketStatsMap.set(wKey, {
+                    sessions: col.sessions,
+                    uniqueVisitors,
+                    customers,
+                    guests: Math.max(0, uniqueVisitors - customers),
+                    pageViews: col.pageViews
+                });
+            });
+        } else {
+            timelineAgg.forEach((row) => {
+                const uniqueVisitors = Array.isArray(row.visitorSet) ? row.visitorSet.length : 0;
+                const customers = Array.isArray(row.customerSet) ? row.customerSet.length : 0;
+                bucketStatsMap.set(row._id, {
+                    sessions: row.sessions || 0,
+                    uniqueVisitors,
+                    customers,
+                    guests: Math.max(0, uniqueVisitors - customers),
+                    pageViews: row.pageViews || 0
+                });
+            });
+        }
+
+        const timeline = buckets.map((b) => {
+            const stat = bucketStatsMap.get(b.key) || {
+                sessions: 0,
+                uniqueVisitors: 0,
+                customers: 0,
+                guests: 0,
+                pageViews: 0
+            };
+            return {
+                key: b.key,
+                label: b.label,
+                fullLabel: b.fullLabel,
+                startDateKey: b.startDateKey,
+                endDateKey: b.endDateKey,
+                ...stat
+            };
+        });
+
+        const deviceTotals = { Mobile: 0, Desktop: 0, Tablet: 0 };
+        devicesAgg.forEach((item) => {
+            const cat = classifyDevice(item._id);
+            deviceTotals[cat] = (deviceTotals[cat] || 0) + (item.count || 0);
+        });
+
+        const topPages = topPagesAgg.map((item) => ({
+            page: item._id || '/',
+            sessions: item.sessions || 0
+        }));
+
+        res.json({
+            status: 'success',
+            data: {
+                granularity,
+                startDateKey,
+                endDateKey,
+                overview: {
+                    today: todaySummary,
+                    yesterday: yesterdaySummary,
+                    thisWeek: thisWeekSummary,
+                    lastWeek: lastWeekSummary,
+                    thisMonth: thisMonthSummary,
+                    lastMonth: lastMonthSummary,
+                    selectedRangeTotal: {
+                        ...rangeTotalSummary,
+                        avgSessionsPerBucket: buckets.length > 0
+                            ? Math.round((rangeTotalSummary.sessions / buckets.length) * 10) / 10
+                            : 0
+                    }
+                },
+                timeline,
+                topPages,
+                topDevices: Object.entries(deviceTotals).map(([device, count]) => ({ device, count }))
             }
         });
     } catch (err) {
