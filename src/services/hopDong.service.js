@@ -235,6 +235,7 @@ async function create(req, res) {
             ngayHopDong: getICTDateTimeString(),
             khachHang1: req.body.khachHang1,
             khachHang2: req.body.khachHang2 || undefined,
+            khongPhaiCoDauChuRe: Boolean(req.body.khongPhaiCoDauChuRe),
             gioHang: req.body.gioHang,
             thanhToan: req.body.thanhToan || {},
             cacNgay: req.body.cacNgay,
@@ -345,10 +346,29 @@ async function create(req, res) {
                     khachHangId: hopDong.khachHang1,
                     tenKhachHang: req.body.tenKhachHang1 || "",
                     soDienThoai: req.body.soDienThoaiKH1 || "",
-                    giamGiaAmount: req.body.thanhToan.voucherGiamGia || 0
+                    giamGiaAmount: req.body.thanhToan.voucherGiamGia || 0,
+                    performedBy: req.user?.fullname || req.body.createBy || "Nhân viên"
                 });
             } catch (vErr) {
                 console.error("Lỗi ghi nhận voucher usage:", vErr);
+            }
+        }
+
+        // Gắn chương trình bốc thăm trúng thưởng cho hợp đồng nếu có chỉ định khi tạo HĐ
+        if (req.body.luckyDrawAssignment && req.body.luckyDrawAssignment.programId && hopDong.khachHang1) {
+            try {
+                const luckyDrawService = require("./luckyDraw.service");
+                await luckyDrawService.grantContractLuckyDrawInternal({
+                    khachHangId: hopDong.khachHang1,
+                    programId: req.body.luckyDrawAssignment.programId,
+                    hopDongId: hopDong._id,
+                    maHopDong: hopDong.maHopDong,
+                    totalSpins: Number(req.body.luckyDrawAssignment.totalSpins) || 1,
+                    grantReason: req.body.luckyDrawAssignment.grantReason || `Ưu đãi gắn kèm Hợp đồng #${hopDong.maHopDong}`,
+                    grantedBy: req.user?.fullname || req.body.createBy || "Nhân viên"
+                });
+            } catch (ldErr) {
+                console.error("Lỗi gắn bốc thăm theo hợp đồng khi tạo HĐ:", ldErr);
             }
         }
         console.log("Đã tạo hợp đồng mã số: " + req.body.maHopDong + " thành công !");
@@ -383,11 +403,15 @@ async function create(req, res) {
 
 async function update(req, res) {
     try {
-        const { maHopDong, gioHang, thanhToan, nguoiPhucVu, giaiDoan, subGiaiDoan, cacNgay, linkAnhGoc, linkAnhChinhSua, extraDriveLinks, danhSachAnhIn, isSpecialCollection, lichTrangDiem, lichChup, lichQuayPhim, serviceSchedules, dichVuChinh, auditLog, newAuditEntry } = req.body;
+        const { maHopDong, gioHang, thanhToan, nguoiPhucVu, giaiDoan, subGiaiDoan, cacNgay, linkAnhGoc, linkAnhChinhSua, extraDriveLinks, danhSachAnhIn, isSpecialCollection, khongPhaiCoDauChuRe, lichTrangDiem, lichChup, lichQuayPhim, serviceSchedules, dichVuChinh, auditLog, newAuditEntry } = req.body;
         const hopDong = await HopDong.findOne({ maHopDong });
         if (!hopDong) return error(res, "Không tìm thấy hợp đồng");
 
+        const prevVoucherCode = (hopDong.thanhToan?.voucherCode || "").trim().toUpperCase();
+        const prevVoucherId = hopDong.thanhToan?.voucherId || null;
+
         if (dichVuChinh !== undefined) hopDong.dichVuChinh = Number(dichVuChinh);
+        if (khongPhaiCoDauChuRe !== undefined) hopDong.khongPhaiCoDauChuRe = Boolean(khongPhaiCoDauChuRe);
 
         if (isSpecialCollection !== undefined) hopDong.isSpecialCollection = isSpecialCollection;
         if (lichTrangDiem !== undefined) hopDong.lichTrangDiem = lichTrangDiem;
@@ -533,6 +557,8 @@ async function update(req, res) {
             const voucherCode = incomingThanhToan.voucherCode !== undefined ? incomingThanhToan.voucherCode : (currentThanhToan.voucherCode || "");
             const voucherGiamGia = incomingThanhToan.voucherGiamGia !== undefined ? Number(incomingThanhToan.voucherGiamGia) || 0 : (Number(currentThanhToan.voucherGiamGia) || 0);
             const voucherId = incomingThanhToan.voucherId !== undefined ? incomingThanhToan.voucherId : currentThanhToan.voucherId;
+            const voucherTitle = incomingThanhToan.voucherTitle !== undefined ? incomingThanhToan.voucherTitle : (currentThanhToan.voucherTitle || "");
+            const voucherGiftText = incomingThanhToan.voucherGiftText !== undefined ? incomingThanhToan.voucherGiftText : (currentThanhToan.voucherGiftText || "");
             const tongPhatSinh = incomingThanhToan.tongPhatSinh !== undefined ? Number(incomingThanhToan.tongPhatSinh) || 0 : (Number(currentThanhToan.tongPhatSinh) || 0);
             const cacLuotThanhToan = incomingThanhToan.cacLuotThanhToan !== undefined ? incomingThanhToan.cacLuotThanhToan : (currentThanhToan.cacLuotThanhToan || []);
 
@@ -583,6 +609,8 @@ async function update(req, res) {
                 voucherCode,
                 voucherGiamGia,
                 voucherId,
+                voucherTitle,
+                voucherGiftText,
                 tongGiaTriSauGiam,
                 khachHangDaThanhToan,
                 conLai,
@@ -647,6 +675,40 @@ async function update(req, res) {
         }
 
         await hopDong.save();
+
+        // Đồng bộ lượt sử dụng Voucher khi thêm/đổi/gỡ mã trên hợp đồng
+        const nextVoucherCode = (hopDong.thanhToan?.voucherCode || "").trim().toUpperCase();
+        if (thanhToan !== undefined && prevVoucherCode !== nextVoucherCode) {
+            try {
+                const voucherService = require("./voucher.service");
+                if (prevVoucherCode || prevVoucherId) {
+                    await voucherService.revertUsage({
+                        hopDongId: hopDong._id,
+                        maHopDong: hopDong.maHopDong,
+                        voucherCode: prevVoucherCode
+                    });
+                }
+                if (nextVoucherCode) {
+                    let kh1Info = null;
+                    if (hopDong.khachHang1) {
+                        kh1Info = await KhachHang.findById(hopDong.khachHang1).select("tenKhachHang soDienThoai");
+                    }
+                    await voucherService.recordUsage({
+                        voucherCode: nextVoucherCode,
+                        voucherId: hopDong.thanhToan?.voucherId,
+                        hopDongId: hopDong._id,
+                        maHopDong: hopDong.maHopDong,
+                        khachHangId: hopDong.khachHang1,
+                        tenKhachHang: kh1Info?.tenKhachHang || "",
+                        soDienThoai: kh1Info?.soDienThoai || "",
+                        giamGiaAmount: hopDong.thanhToan?.voucherGiamGia || 0,
+                        performedBy: req.user?.fullname || "Nhân viên"
+                    });
+                }
+            } catch (vSyncErr) {
+                console.warn("Lỗi đồng bộ voucher khi cập nhật hợp đồng:", vSyncErr.message);
+            }
+        }
 
         if (hopDong.giaiDoan === 4 && prevStage !== 4) {
             try {
@@ -803,7 +865,7 @@ async function pay(req, res) {
             noiDung: noiDung || `Thanh toán hợp đồng ${hopDong.maHopDong}`
         });
 
-        ensurePaymentProgress(hopDong);
+                ensurePaymentProgress(hopDong);
         await hopDong.save();
 
         createLog({

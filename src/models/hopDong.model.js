@@ -84,6 +84,7 @@ const hopDongSchema = new mongoose.Schema({
     type: mongoose.Schema.Types.ObjectId,
     ref: KHACHHANG
   },
+  khongPhaiCoDauChuRe: { type: Boolean, default: false },
   gioHang: [cartItemSchema],
   thanhToan: {
     tongGiaTri: { type: Number },
@@ -93,6 +94,8 @@ const hopDongSchema = new mongoose.Schema({
     voucherCode: { type: String, default: "" },
     voucherGiamGia: { type: Number, default: 0 },
     voucherId: { type: mongoose.Schema.Types.ObjectId, ref: 'Voucher' },
+    voucherTitle: { type: String, default: "" },
+    voucherGiftText: { type: String, default: "" },
     tongGiaTriSauGiam: { type: Number },
     khachHangDaThanhToan: { type: Number },
     conLai: { type: Number },

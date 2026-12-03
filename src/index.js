@@ -89,6 +89,7 @@ const wardrobeRoutes = require("./routes/wardrobe.router");
 const taskRoutes = require("./routes/task.router");
 const printDeliverableRoutes = require("./routes/printDeliverable.router");
 const financialLedgerRoutes = require("./routes/financialLedger.router");
+const luckyDrawRoutes = require("./routes/luckyDraw.router");
 
 app.use('/auth', authRoutes);
 app.use('/khachHang', khachHangRoutes);
@@ -134,6 +135,7 @@ app.use('/api/v2/print-deliverables', printDeliverableRoutes);
 app.use('/api/print-deliverables', printDeliverableRoutes);
 app.use('/api/v2/finance', financialLedgerRoutes);
 app.use('/api/finance', financialLedgerRoutes);
+app.use('/api/lucky-draw', luckyDrawRoutes);
 
 app.get("/", (req, res) => {
   res.send("API is running... " + process.env.VERSION);

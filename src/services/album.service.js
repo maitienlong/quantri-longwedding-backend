@@ -431,7 +431,7 @@ const getCustomerAlbum = async (req, res) => {
     let otherAlbums = [];
     if (album.maHopDong) {
       contract = await HOPDONG.findOne({ maHopDong: album.maHopDong })
-        .select('maHopDong gioHang dichVuChinh linkAnhGoc linkAnhChinhSua extraDriveLinks cacNgay khachHang1 khachHang2 ghiChu')
+        .select('maHopDong gioHang dichVuChinh linkAnhGoc linkAnhChinhSua extraDriveLinks cacNgay khachHang1 khachHang2 khongPhaiCoDauChuRe ghiChu')
         .populate('gioHang.dichVu', 'tenDichVu loaiDichVu maDichVu')
         .lean();
 
@@ -858,6 +858,7 @@ const getPortalInfo = async (req, res) => {
           ngayHopDong: contract.ngayHopDong,
           khachHang1: contract.khachHang1,
           khachHang2: contract.khachHang2,
+          khongPhaiCoDauChuRe: Boolean(contract.khongPhaiCoDauChuRe),
           cacNgay: contract.cacNgay,
           giaiDoan: contract.giaiDoan,
           subGiaiDoan: contract.subGiaiDoan,

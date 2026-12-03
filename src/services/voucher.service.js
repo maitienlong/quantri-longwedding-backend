@@ -136,6 +136,7 @@ async function create(req, res) {
       description,
       discountType,
       discountValue,
+      giftDescription,
       maxDiscount,
       minOrderValue,
       usageLimit,
@@ -154,7 +155,9 @@ async function create(req, res) {
     if (!title || !title.trim()) {
       return error(res, "Tên chương trình ưu đãi không được để trống");
     }
-    if (discountValue === undefined || discountValue === null || Number(discountValue) < 0) {
+    const parsedType = [0, 1, 2].includes(Number(discountType)) ? Number(discountType) : 0;
+    const parsedValue = Number(discountValue);
+    if (parsedType !== 2 && (discountValue === undefined || discountValue === null || isNaN(parsedValue) || parsedValue < 0)) {
       return error(res, "Giá trị giảm không hợp lệ");
     }
 
@@ -172,8 +175,9 @@ async function create(req, res) {
       code,
       title: title.trim(),
       description: (description || "").trim(),
-      discountType: Number(discountType) === 1 ? 1 : 0,
-      discountValue: Number(discountValue) || 0,
+      discountType: parsedType,
+      discountValue: parsedType === 2 ? (Number(discountValue) || 0) : (Number(discountValue) || 0),
+      giftDescription: (giftDescription || "").trim(),
       maxDiscount: Number(maxDiscount) || 0,
       minOrderValue: Number(minOrderValue) || 0,
       usageLimit: null, // Không giới hạn tổng lượt dùng
@@ -214,6 +218,7 @@ async function update(req, res) {
       description,
       discountType,
       discountValue,
+      giftDescription,
       maxDiscount,
       minOrderValue,
       usageLimitPerCustomer,
@@ -242,8 +247,9 @@ async function update(req, res) {
 
     if (title) voucher.title = title.trim();
     if (description !== undefined) voucher.description = (description || "").trim();
-    if (discountType !== undefined) voucher.discountType = Number(discountType) === 1 ? 1 : 0;
+    if (discountType !== undefined) voucher.discountType = [0, 1, 2].includes(Number(discountType)) ? Number(discountType) : 0;
     if (discountValue !== undefined) voucher.discountValue = Number(discountValue) || 0;
+    if (giftDescription !== undefined) voucher.giftDescription = (giftDescription || "").trim();
     if (maxDiscount !== undefined) voucher.maxDiscount = Number(maxDiscount) || 0;
     if (minOrderValue !== undefined) voucher.minOrderValue = Number(minOrderValue) || 0;
     voucher.usageLimit = null; // Không giới hạn tổng lượt dùng
@@ -536,7 +542,7 @@ async function deleteGeneratedCode(req, res) {
  */
 async function validateVoucher(req, res) {
   try {
-    let { code, orderTotal, khachHangId, soDienThoai, dichVuChinh } = req.body;
+    let { code, orderTotal, khachHangId, soDienThoai, dichVuChinh, maHopDong } = req.body;
 
     if (!code || typeof code !== 'string' || !code.trim()) {
       return error(res, "Vui lòng nhập mã Voucher");
@@ -563,8 +569,17 @@ async function validateVoucher(req, res) {
     }
 
     if (matchedSubCode) {
+      if (matchedSubCode.isCancelled) {
+        return error(res, `Mã code "${code}" đã bị hủy${matchedSubCode.cancelReason ? ` (Lý do: ${matchedSubCode.cancelReason})` : ''}`);
+      }
       if (matchedSubCode.isUsed) {
         return error(res, `Mã code "${code}" đã được sử dụng vào hợp đồng ${matchedSubCode.usedContract || ''} ngày ${matchedSubCode.usedAt ? new Date(matchedSubCode.usedAt).toLocaleDateString('vi-VN') : ''}`);
+      }
+      if (matchedSubCode.boundMaHopDong && maHopDong && matchedSubCode.boundMaHopDong.toUpperCase() !== String(maHopDong).trim().toUpperCase()) {
+        return error(res, `Mã code "${code}" được cấp riêng cho hợp đồng #${matchedSubCode.boundMaHopDong}`);
+      }
+      if (matchedSubCode.boundKhachHangId && khachHangId && String(matchedSubCode.boundKhachHangId) !== String(khachHangId)) {
+        return error(res, `Mã code "${code}" thuộc quyền sở hữu của khách hàng khác`);
       }
     }
 
@@ -623,19 +638,24 @@ async function validateVoucher(req, res) {
 
     // 8. Tính số tiền giảm giá chính xác
     let discountAmount = 0;
-    if (voucher.discountType === 1) {
+    const isGiftVoucher = Number(voucher.discountType) === 2;
+    const giftTitle = isGiftVoucher ? (voucher.giftDescription || voucher.title) : "";
+
+    if (Number(voucher.discountType) === 1) {
       // Phần trăm
       discountAmount = (total * voucher.discountValue) / 100;
       if (voucher.maxDiscount && voucher.maxDiscount > 0 && discountAmount > voucher.maxDiscount) {
         discountAmount = voucher.maxDiscount;
       }
-    } else {
+      discountAmount = Math.min(total, Math.round(discountAmount));
+    } else if (Number(voucher.discountType) === 0) {
       // Số tiền cố định
-      discountAmount = voucher.discountValue;
+      discountAmount = Math.min(total, Math.round(voucher.discountValue));
+    } else {
+      // Quà tặng / Dịch vụ tặng kèm (discountAmount = 0)
+      discountAmount = 0;
     }
 
-    // Đảm bảo không giảm quá tổng tiền
-    discountAmount = Math.min(total, Math.round(discountAmount));
     const finalTotal = Math.max(0, total - discountAmount);
 
     return success(res, `Áp dụng mã Voucher "${code}" thành công`, {
@@ -648,6 +668,9 @@ async function validateVoucher(req, res) {
         description: voucher.description,
         discountType: voucher.discountType,
         discountValue: voucher.discountValue,
+        giftDescription: voucher.giftDescription || "",
+        giftTitle,
+        isGiftVoucher,
         maxDiscount: voucher.maxDiscount,
         minOrderValue: voucher.minOrderValue
       },
@@ -663,20 +686,21 @@ async function validateVoucher(req, res) {
 /**
  * Ghi nhận sử dụng voucher (được gọi nội bộ từ hopDong.service.js)
  */
-async function recordUsage({ voucherCode, voucherId, hopDongId, maHopDong, khachHangId, tenKhachHang, soDienThoai, giamGiaAmount }) {
+async function recordUsage({ voucherCode, voucherId, hopDongId, maHopDong, khachHangId, tenKhachHang, soDienThoai, giamGiaAmount, performedBy }) {
   try {
     let voucher = null;
     const cleanCode = voucherCode ? voucherCode.trim().toUpperCase() : null;
 
-    if (voucherId) {
-      voucher = await Voucher.findById(voucherId);
-    } else if (cleanCode) {
+    if (cleanCode) {
       voucher = await Voucher.findOne({
         $or: [
           { code: cleanCode },
           { "generatedCodes.code": cleanCode }
         ]
       });
+    }
+    if (!voucher && voucherId) {
+      voucher = await Voucher.findById(voucherId);
     }
 
     if (!voucher) return null;
@@ -685,12 +709,13 @@ async function recordUsage({ voucherCode, voucherId, hopDongId, maHopDong, khach
     if (!voucher.usageHistory) voucher.usageHistory = [];
 
     // Nếu mã được dùng là một mã con trong generatedCodes, đánh dấu đã dùng
+    let matchedSub = null;
     if (cleanCode && Array.isArray(voucher.generatedCodes)) {
-      const subCode = voucher.generatedCodes.find(c => c.code.toUpperCase() === cleanCode);
-      if (subCode) {
-        subCode.isUsed = true;
-        subCode.usedAt = new Date();
-        subCode.usedContract = maHopDong;
+      matchedSub = voucher.generatedCodes.find(c => c.code.toUpperCase() === cleanCode);
+      if (matchedSub) {
+        matchedSub.isUsed = true;
+        matchedSub.usedAt = new Date();
+        matchedSub.usedContract = maHopDong;
         voucher.markModified('generatedCodes');
       }
     }
@@ -706,6 +731,28 @@ async function recordUsage({ voucherCode, voucherId, hopDongId, maHopDong, khach
     });
 
     await voucher.save();
+
+    // Đồng bộ trạng thái LuckyDrawResult nếu mã này được sinh từ Bốc thăm trúng thưởng
+    if (cleanCode || matchedSub?.luckyDrawResultId) {
+      try {
+        const LuckyDrawResult = require("../models/luckyDrawResult.model");
+        const query = matchedSub?.luckyDrawResultId
+          ? { _id: matchedSub.luckyDrawResultId, redemptionStatus: { $ne: "cancelled" } }
+          : { voucherCode: cleanCode, redemptionStatus: "unclaimed" };
+        await LuckyDrawResult.updateMany(query, {
+          $set: {
+            redemptionStatus: "redeemed",
+            appliedMaHopDong: maHopDong || "",
+            redeemedAt: new Date(),
+            redeemedBy: performedBy || "Áp dụng vào Hợp đồng",
+            redeemedNote: `Tự động xác nhận khi áp dụng mã ${cleanCode || ""} vào HĐ #${maHopDong}`
+          }
+        });
+      } catch (ldErr) {
+        console.warn("Đồng bộ LuckyDrawResult khi recordUsage:", ldErr.message);
+      }
+    }
+
     return voucher;
   } catch (err) {
     console.error("Lỗi ghi nhận sử dụng voucher:", err);
@@ -714,25 +761,41 @@ async function recordUsage({ voucherCode, voucherId, hopDongId, maHopDong, khach
 }
 
 /**
- * Hoàn lại lượt dùng voucher khi hủy / xóa hợp đồng
+ * Hoàn lại lượt dùng voucher khi hủy / xóa / gỡ khỏi hợp đồng
  */
-async function revertUsage({ hopDongId, maHopDong }) {
+async function revertUsage({ hopDongId, maHopDong, voucherCode }) {
   try {
-    const voucher = await Voucher.findOne({
-      $or: [
-        { "usageHistory.maHopDong": maHopDong },
-        { "generatedCodes.usedContract": maHopDong }
-      ]
-    });
+    const cleanCode = voucherCode ? String(voucherCode).trim().toUpperCase() : null;
+    const query = cleanCode
+      ? {
+          $or: [
+            { code: cleanCode },
+            { "generatedCodes.code": cleanCode },
+            { "usageHistory.maHopDong": maHopDong }
+          ]
+        }
+      : {
+          $or: [
+            { "usageHistory.maHopDong": maHopDong },
+            { "generatedCodes.usedContract": maHopDong }
+          ]
+        };
 
+    const voucher = await Voucher.findOne(query);
     if (!voucher) return null;
 
-    voucher.usageHistory = voucher.usageHistory.filter(h => h.maHopDong !== maHopDong && (!hopDongId || h.hopDongId?.toString() !== hopDongId.toString()));
+    voucher.usageHistory = (voucher.usageHistory || []).filter(
+      (h) => h.maHopDong !== maHopDong && (!hopDongId || h.hopDongId?.toString() !== hopDongId.toString())
+    );
     voucher.usedCount = Math.max(0, (voucher.usedCount || 1) - 1);
 
+    let revertedSubCode = null;
     if (Array.isArray(voucher.generatedCodes)) {
-      const subCode = voucher.generatedCodes.find(c => c.usedContract === maHopDong);
+      const subCode = voucher.generatedCodes.find((c) =>
+        (cleanCode && c.code.toUpperCase() === cleanCode) || (!cleanCode && c.usedContract === maHopDong)
+      );
       if (subCode) {
+        revertedSubCode = subCode;
         subCode.isUsed = false;
         subCode.usedAt = null;
         subCode.usedContract = "";
@@ -741,10 +804,95 @@ async function revertUsage({ hopDongId, maHopDong }) {
     }
 
     await voucher.save();
+
+    // Hoàn trạng thái LuckyDrawResult về unclaimed nếu mã từ bốc thăm bị gỡ khỏi hợp đồng
+    if (cleanCode || revertedSubCode?.luckyDrawResultId) {
+      try {
+        const LuckyDrawResult = require("../models/luckyDrawResult.model");
+        const ldQuery = revertedSubCode?.luckyDrawResultId
+          ? { _id: revertedSubCode.luckyDrawResultId, redemptionStatus: "redeemed" }
+          : { voucherCode: cleanCode, appliedMaHopDong: maHopDong, redemptionStatus: "redeemed" };
+        await LuckyDrawResult.updateMany(ldQuery, {
+          $set: {
+            redemptionStatus: "unclaimed",
+            appliedMaHopDong: "",
+            redeemedAt: null,
+            redeemedBy: "",
+            redeemedNote: ""
+          }
+        });
+      } catch (ldErr) {
+        console.warn("Đồng bộ LuckyDrawResult khi revertUsage:", ldErr.message);
+      }
+    }
+
     return voucher;
   } catch (err) {
     console.error("Lỗi hoàn lại lượt dùng voucher:", err);
     return null;
+  }
+}
+
+/**
+ * Lấy danh sách voucher khả dụng cho khách hàng / hợp đồng (gồm quà bốc thăm chưa dùng + voucher đang mở)
+ */
+async function getCustomerAvailableVouchers(req, res) {
+  try {
+    const { khachHangId, maHopDong } = req.query;
+    const now = new Date();
+
+    const activeVouchers = await Voucher.find({
+      isActive: true,
+      $and: [
+        { $or: [{ startDate: null }, { startDate: { $lte: now } }] },
+        { $or: [{ endDate: null }, { endDate: { $gte: now } }] }
+      ]
+    }).sort({ createdAt: -1 });
+
+    let luckyDrawVouchers = [];
+    if (khachHangId || maHopDong) {
+      const LuckyDrawResult = require("../models/luckyDrawResult.model");
+      const orConditions = [];
+      if (khachHangId) orConditions.push({ khachHangId });
+      if (maHopDong) orConditions.push({ maHopDong });
+
+      const ldResults = await LuckyDrawResult.find({
+        $or: orConditions,
+        redemptionStatus: "unclaimed",
+        voucherCode: { $ne: "" }
+      })
+        .populate("voucherId")
+        .sort({ drawnAt: -1 });
+
+      luckyDrawVouchers = ldResults.map((r) => ({
+        resultId: r._id,
+        voucherCode: r.voucherCode,
+        claimCode: r.claimCode,
+        prizeName: r.prizeName,
+        valueText: r.valueText,
+        programTitle: r.programTitle,
+        maHopDong: r.maHopDong,
+        drawnAt: r.drawnAt,
+        voucher: r.voucherId
+          ? {
+              _id: r.voucherId._id,
+              code: r.voucherId.code,
+              title: r.voucherId.title,
+              discountType: r.voucherId.discountType,
+              discountValue: r.voucherId.discountValue,
+              giftDescription: r.voucherId.giftDescription,
+              minOrderValue: r.voucherId.minOrderValue
+            }
+          : null
+      }));
+    }
+
+    return success(res, "Lấy danh sách voucher khả dụng thành công", {
+      luckyDrawVouchers,
+      activeVouchers
+    });
+  } catch (err) {
+    return error(res, err.message, 500);
   }
 }
 
@@ -760,5 +908,6 @@ module.exports = {
   deleteGeneratedCode,
   validateVoucher,
   recordUsage,
-  revertUsage
+  revertUsage,
+  getCustomerAvailableVouchers
 };

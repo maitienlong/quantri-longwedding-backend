@@ -68,6 +68,42 @@ const generatedCodeSchema = new mongoose.Schema({
     type: String,
     default: ""
   },
+  source: {
+    type: String,
+    enum: ["batch", "lucky_draw", "website"],
+    default: "batch"
+  },
+  luckyDrawProgramId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: "LuckyDrawProgram",
+    default: null
+  },
+  luckyDrawResultId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: "LuckyDrawResult",
+    default: null
+  },
+  boundKhachHangId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: "khachhang",
+    default: null
+  },
+  boundMaHopDong: {
+    type: String,
+    default: ""
+  },
+  isCancelled: {
+    type: Boolean,
+    default: false
+  },
+  cancelledAt: {
+    type: Date,
+    default: null
+  },
+  cancelReason: {
+    type: String,
+    default: ""
+  },
   createdAt: {
     type: Date,
     default: Date.now
@@ -96,8 +132,13 @@ const voucherSchema = new mongoose.Schema({
   discountType: {
     type: Number,
     required: true,
-    enum: [0, 1], // 0: Số tiền cố định (VNĐ), 1: Phần trăm (%)
+    enum: [0, 1, 2], // 0: Số tiền cố định (VNĐ), 1: Phần trăm (%), 2: Quà tặng / Dịch vụ tặng kèm
     default: 0
+  },
+  giftDescription: {
+    type: String,
+    default: "",
+    trim: true
   },
   discountValue: {
     type: Number,

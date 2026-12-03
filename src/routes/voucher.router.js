@@ -7,6 +7,7 @@ const { requirePermission } = require("../middleware/permission.middleware");
 // Public / Authenticated endpoints
 router.post("/validate", authMiddleware, voucherService.validateVoucher);
 router.post("/list", authMiddleware, voucherService.findAll);
+router.get("/customer-available", authMiddleware, voucherService.getCustomerAvailableVouchers);
 router.get("/detail/:id", authMiddleware, voucherService.getById);
 
 // MOD-10: Quản lý Voucher với phân quyền chi tiết 'quanlyvoucher'
