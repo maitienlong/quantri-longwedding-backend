@@ -1066,7 +1066,7 @@ exports.getInvitationShareSeo = async (req, res) => {
         const address = eventData?.address || '';
         const venueStr = locationName ? `tại ${locationName}${address ? ` (${address})` : ''}` : (address ? `tại ${address}` : '');
 
-        let customGreeting = req.query.greeting ? req.query.greeting.trim() : '';
+        let customGreeting = (req.query.greeting || req.query.msg || '').trim();
         if (!customGreeting && rawGuest && invitation?.guestList) {
             const matched = invitation.guestList.find(g => g.name && g.name.trim().toLowerCase() === rawGuest.toLowerCase());
             if (matched?.customGreeting) customGreeting = matched.customGreeting.trim();
@@ -1079,16 +1079,19 @@ exports.getInvitationShareSeo = async (req, res) => {
             description = `Trân trọng kính mời ${guestName} đến tham dự lễ ${partText} và chung vui cùng ${coupleNames} ${timeStr} ${dateStr} ${venueStr}. Sự hiện diện của bạn là niềm vinh hạnh to lớn cho chúng tôi!`.replace(/\s+/g, ' ').trim();
         }
 
+        const isValidOgPhoto = (val) =>
+            Boolean(val && typeof val === 'string' && !val.includes('placeholder') && !val.trim().startsWith('data:'));
+
         // Hình ảnh bìa cưới dâu rể (OG Image / Thumbnail: Ưu tiên ảnh dâu rể trong thiệp, KHÔNG dùng logo)
-        let imageUrl = (invitation?.mainPhoto && typeof invitation.mainPhoto === 'string' && !invitation.mainPhoto.includes('placeholder')) ? invitation.mainPhoto.trim() : '';
+        let imageUrl = isValidOgPhoto(invitation?.mainPhoto) ? invitation.mainPhoto.trim() : '';
         if (!imageUrl && Array.isArray(invitation?.gallery) && invitation.gallery.length > 0) {
-            const validGallery = invitation.gallery.find(img => img && typeof img === 'string' && !img.includes('placeholder'));
+            const validGallery = invitation.gallery.find(img => isValidOgPhoto(img));
             if (validGallery) imageUrl = validGallery.trim();
         }
-        if (!imageUrl && invitation?.groom?.avatar && typeof invitation.groom.avatar === 'string' && !invitation.groom.avatar.includes('placeholder') && !invitation.groom.avatar.includes('avatar-placeholder')) {
+        if (!imageUrl && isValidOgPhoto(invitation?.groom?.avatar)) {
             imageUrl = invitation.groom.avatar.trim();
         }
-        if (!imageUrl && invitation?.bride?.avatar && typeof invitation.bride.avatar === 'string' && !invitation.bride.avatar.includes('placeholder') && !invitation.bride.avatar.includes('avatar-placeholder')) {
+        if (!imageUrl && isValidOgPhoto(invitation?.bride?.avatar)) {
             imageUrl = invitation.bride.avatar.trim();
         }
 
@@ -1126,7 +1129,7 @@ exports.getInvitationShareSeo = async (req, res) => {
         const targetPath = `/thiep-moi/${invitation?.invitationId || id}`;
         const queryParams = new URLSearchParams();
         if (rawGuest) queryParams.set('guest', rawGuest);
-        if (req.query.greeting) queryParams.set('greeting', req.query.greeting);
+        if (req.query.greeting || req.query.msg) queryParams.set('greeting', req.query.greeting || req.query.msg);
         if (req.query.avatar) queryParams.set('avatar', req.query.avatar);
         const queryString = queryParams.toString();
         const targetUrl = `${frontendBase}${targetPath}${queryString ? `?${queryString}` : ''}`;
@@ -1136,53 +1139,79 @@ exports.getInvitationShareSeo = async (req, res) => {
         const currentFullUrl = `${protocol}://${host}${req.originalUrl}`;
 
         const userAgent = (req.headers['user-agent'] || '').toLowerCase();
-        const isBot = /facebookexternalhit|facebot|zalo|twitterbot|telegrambot|whatsapp|skypeuripreview|linkedinbot|applebot|googlebot|bingbot/i.test(userAgent);
+        // Phân biệt crawler quét ảnh OG với trình duyệt trong app (Zalo WebView luôn có mozilla/applewebkit/chrome)
+        const isInAppWebView = /mozilla\/5\.0.*(applewebkit|chrome|safari|firefox)/i.test(userAgent);
+        const isBot =
+            /facebookexternalhit|facebot|meta-externalagent|twitterbot|telegrambot|whatsapp|skypeuripreview|linkedinbot|applebot|googlebot|bingbot|viber|slackbot|discordbot|zaloshare|zaloexternalhit/i.test(userAgent) ||
+            (/zalo/i.test(userAgent) && !isInAppWebView);
+        const escapeHtmlAttr = (str) =>
+            String(str || '')
+                .replace(/&/g, '&amp;')
+                .replace(/"/g, '&quot;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;');
+        const safeTargetAttr = escapeHtmlAttr(targetUrl);
+        const imageMimeType = /\.webp(\?|$)/i.test(imageUrl)
+            ? 'image/webp'
+            : /\.png(\?|$)/i.test(imageUrl)
+            ? 'image/png'
+            : 'image/jpeg';
         
         const html = `<!DOCTYPE html>
 <html lang="vi">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${title}</title>
-  <meta name="description" content="${description}">
+  <title>${escapeHtmlAttr(title)}</title>
+  <meta name="description" content="${escapeHtmlAttr(description)}">
 
   <!-- Open Graph / Facebook / Zalo -->
   <meta property="og:type" content="website">
-  <meta property="og:url" content="${currentFullUrl}">
-  <meta property="og:title" content="${title}">
-  <meta property="og:description" content="${description}">
-  <meta property="og:image" content="${imageUrl}">
-  <meta property="og:image:secure_url" content="${imageUrl}">
+  <meta property="og:url" content="${escapeHtmlAttr(currentFullUrl)}">
+  <meta property="og:title" content="${escapeHtmlAttr(title)}">
+  <meta property="og:description" content="${escapeHtmlAttr(description)}">
+  <meta property="og:image" content="${escapeHtmlAttr(imageUrl)}">
+  <meta property="og:image:secure_url" content="${escapeHtmlAttr(imageUrl)}">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="${title}">
+  <meta property="og:image:alt" content="${escapeHtmlAttr(title)}">
   <meta property="og:site_name" content="Long Wedding Studio">
 
   <!-- Zalo Preview Meta -->
-  <meta property="zalo:title" content="${title}">
-  <meta property="zalo:description" content="${description}">
-  <meta property="zalo:image" content="${imageUrl}">
-  <meta property="og:image:type" content="image/jpeg">
-  <link rel="image_src" href="${imageUrl}">
+  <meta property="zalo:title" content="${escapeHtmlAttr(title)}">
+  <meta property="zalo:description" content="${escapeHtmlAttr(description)}">
+  <meta property="zalo:image" content="${escapeHtmlAttr(imageUrl)}">
+  <meta property="og:image:type" content="${imageMimeType}">
+  <link rel="image_src" href="${escapeHtmlAttr(imageUrl)}">
 
   <!-- Twitter Card -->
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:url" content="${currentFullUrl}">
-  <meta name="twitter:title" content="${title}">
-  <meta name="twitter:description" content="${description}">
-  <meta name="twitter:image" content="${imageUrl}">
+  <meta name="twitter:url" content="${escapeHtmlAttr(currentFullUrl)}">
+  <meta name="twitter:title" content="${escapeHtmlAttr(title)}">
+  <meta name="twitter:description" content="${escapeHtmlAttr(description)}">
+  <meta name="twitter:image" content="${escapeHtmlAttr(imageUrl)}">
 
   <!-- Canonical -->
-  <link rel="canonical" href="${currentFullUrl}">
+  <link rel="canonical" href="${escapeHtmlAttr(currentFullUrl)}">
 
   ${!isBot ? `
-  <!-- Chuyển hướng người dùng thực tế vào ứng dụng React SPA -->
+  <!-- Chuyển hướng người dùng thực tế vào ứng dụng React SPA (cả meta refresh lẫn JS, không bị <noscript> chặn) -->
+  <meta http-equiv="refresh" content="0;url=${safeTargetAttr}">
   <script>
-    window.location.replace("${targetUrl}");
+    (function () {
+      var dest = ${JSON.stringify(targetUrl)};
+      try {
+        window.location.replace(dest);
+      } catch (e) {
+        window.location.href = dest;
+      }
+      setTimeout(function () {
+        if (window.location.href !== dest) {
+          window.location.href = dest;
+        }
+      }, 250);
+    })();
   </script>
-  <noscript>
-    <meta http-equiv="refresh" content="0;url=${targetUrl}">
-  </noscript>
   ` : ''}
   <style>
     body {
@@ -1223,13 +1252,20 @@ exports.getInvitationShareSeo = async (req, res) => {
 <body>
   <div class="loading-card">
     <div class="spinner"></div>
-    <h2>${title}</h2>
+    <h2>${escapeHtmlAttr(title)}</h2>
     <p>Đang mở thiệp cưới...</p>
-    <a href="${targetUrl}">Bấm vào đây nếu không tự động chuyển tiếp</a>
+    <a href="${safeTargetAttr}">Bấm vào đây nếu không tự động chuyển tiếp</a>
   </div>
 </body>
 </html>`;
 
+        // Helmet mặc định đặt script-src 'self' khiến inline script redirect bị chặn hoàn toàn trên trình duyệt.
+        // Nới lỏng CSP riêng cho trang HTML chuyển tiếp chia sẻ này để script chuyển hướng và meta refresh chạy ngay lập tức.
+        res.setHeader(
+            'Content-Security-Policy',
+            "default-src 'self' https: data:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src * data:;"
+        );
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
         return res.status(200).send(html);
     } catch (err) {
@@ -1837,3 +1873,93 @@ exports.adminUpdateInvitationSettings = async (req, res) => {
 };
 
 exports.getDynamicTemplates = getDynamicTemplates;
+
+const ALLOWED_MAP_HOSTS = new Set([
+    'maps.app.goo.gl',
+    'goo.gl',
+    'g.co',
+    'maps.google.com',
+    'www.google.com',
+    'google.com',
+    'maps.google.com.vn',
+    'www.google.com.vn'
+]);
+
+const followGoogleMapRedirects = (targetUrl, hopsLeft = 6) => new Promise((resolve, reject) => {
+    let parsed;
+    try {
+        parsed = new URL(targetUrl);
+    } catch (e) {
+        return reject(new Error('URL không hợp lệ'));
+    }
+
+    if (!['http:', 'https:'].includes(parsed.protocol) || !ALLOWED_MAP_HOSTS.has(parsed.hostname.toLowerCase())) {
+        return reject(new Error('Tên miền không thuộc Google Maps'));
+    }
+
+    const transport = parsed.protocol === 'https:' ? require('https') : require('http');
+    const req = transport.request(
+        parsed,
+        {
+            method: 'GET',
+            headers: {
+                'User-Agent': 'Mozilla/5.0 (compatible; LongWeddingBot/1.0)'
+            },
+            timeout: 6000
+        },
+        (resp) => {
+            const status = resp.statusCode || 0;
+            const loc = resp.headers && resp.headers.location;
+            resp.resume();
+
+            if (status >= 300 && status < 400 && loc && hopsLeft > 0) {
+                const nextUrl = new URL(loc, parsed).toString();
+                return followGoogleMapRedirects(nextUrl, hopsLeft - 1).then(resolve).catch(reject);
+            }
+            return resolve(parsed.toString());
+        }
+    );
+
+    req.on('timeout', () => {
+        req.destroy();
+        reject(new Error('Hết thời gian kết nối Google Maps'));
+    });
+    req.on('error', reject);
+    req.end();
+});
+
+exports.resolveGoogleMapsUrl = async (req, res) => {
+    try {
+        const rawUrl = String(req.query?.url || '').trim();
+        if (!rawUrl) {
+            return error(res, 'Thiếu tham số url', 400);
+        }
+
+        const resolvedUrl = await followGoogleMapRedirects(rawUrl);
+        let lat = null;
+        let lng = null;
+
+        const pinMatches = [...resolvedUrl.matchAll(/!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)/g)];
+        if (pinMatches.length > 0) {
+            const last = pinMatches[pinMatches.length - 1];
+            lat = Number(last[1]);
+            lng = Number(last[2]);
+        } else {
+            const qMatch = resolvedUrl.match(/[?&](?:q|query|destination|ll|center)=(-?\d{1,2}\.\d+)(?:,|%2C|\s)+(-?\d{1,3}\.\d+)/i);
+            const atMatch = resolvedUrl.match(/@(-?\d{1,2}\.\d+),(-?\d{1,3}\.\d+)/);
+            const picked = qMatch || atMatch;
+            if (picked) {
+                lat = Number(picked[1]);
+                lng = Number(picked[2]);
+            }
+        }
+
+        return success(res, 'Đã giải mã link Google Maps', {
+            resolvedUrl,
+            lat: Number.isFinite(lat) ? lat : null,
+            lng: Number.isFinite(lng) ? lng : null
+        });
+    } catch (err) {
+        return error(res, err.message || 'Không thể giải mã link bản đồ', 400);
+    }
+};

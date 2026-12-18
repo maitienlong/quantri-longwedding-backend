@@ -17,6 +17,7 @@ router.patch("/admin/:id/assign-template", authMiddleware, checkRole(["Quản l�
 router.patch("/admin/:id/settings", authMiddleware, checkRole(["Quản lý", "Bán hàng", "Lễ tân"]), thiepCuoiService.adminUpdateInvitationSettings);
 
 // Public routes (cho khách mời xem thiệp, gửi RSVP, gửi lời chúc)
+router.get("/resolve-map-url", thiepCuoiService.resolveGoogleMapsUrl);
 router.get("/studio-contacts", thiepCuoiService.getStudioContacts);
 router.post("/get-facebook-avatar", thiepCuoiService.getFacebookAvatar);
 // API Upload ảnh thiệp cưới (Avatar, Ảnh Bìa, Gallery)
