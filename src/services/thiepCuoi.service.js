@@ -214,6 +214,17 @@ exports.getMyInvitation = async (req, res) => {
                 initialData.maHopDong = hopDong.maHopDong;
                 if (hopDong.cacNgay?.ngayCuoi) {
                     const dateStr = new Date(hopDong.cacNgay.ngayCuoi).toISOString().split('T')[0];
+                    const anHoiStr = hopDong.cacNgay?.ngayAnHoi
+                        ? new Date(hopDong.cacNgay.ngayAnHoi).toISOString().split('T')[0]
+                        : dateStr;
+                    initialData.tiecNhaGai = {
+                        enabled: true,
+                        title: 'TIỆC MỜI NHÀ GÁI',
+                        time: '11:00',
+                        dateSolar: anHoiStr,
+                        locationName: 'Tư Gia Nhà Gái',
+                        address: couple.bride.hometown || hopDong.cacNgay.diaDiemChup || ''
+                    };
                     initialData.tiecCuoi = {
                         enabled: true,
                         title: 'TIỆC MỪNG TRỌNG ĐẠI',
@@ -758,6 +769,14 @@ async function autoProvisionCustomerInvitations(customerId) {
                             locationName: 'Tư Gia Nhà Gái',
                             address: contract.cacNgay?.diaDiemChup || ''
                         },
+                        tiecNhaGai: {
+                            enabled: true,
+                            title: 'TIỆC MỜI NHÀ GÁI',
+                            time: '11:00',
+                            dateSolar: ngayAnHoiStr || ngayCuoiStr,
+                            locationName: 'Tư Gia Nhà Gái',
+                            address: couple.bride.hometown || contract.cacNgay?.diaDiemChup || ''
+                        },
                         thanhHon: {
                             enabled: true,
                             title: 'LỄ THÀNH HÔN',
@@ -1015,12 +1034,19 @@ exports.getInvitationShareSeo = async (req, res) => {
             if (clean) guestName = clean;
         }
 
-        // Xác định loại lễ: lễ thành hôn (Nhà Trai) hay lễ vu quy (Nhà Gái)
+        // Xác định loại lễ: lễ thành hôn (Nhà Trai) hay lễ vu quy / tiệc nhà gái (Nhà Gái)
         let partText = 'thành hôn';
-        const typeParam = (req.query.type || '').toLowerCase();
+        const typeParam = (req.query.type || req.query.side || '').toLowerCase();
         const greetingParam = (req.query.greeting || '').toLowerCase();
 
-        if (typeParam.includes('vuquy') || typeParam.includes('vu quy') || greetingParam.includes('vu quy')) {
+        if (
+            typeParam.includes('vuquy') ||
+            typeParam.includes('vu quy') ||
+            typeParam.includes('nhagai') ||
+            typeParam.includes('bride') ||
+            greetingParam.includes('vu quy') ||
+            greetingParam.includes('nhà gái')
+        ) {
             partText = 'vu quy';
         } else if (typeParam.includes('thanhhon') || typeParam.includes('thành hôn') || greetingParam.includes('thành hôn')) {
             partText = 'thành hôn';
@@ -1056,8 +1082,10 @@ exports.getInvitationShareSeo = async (req, res) => {
         const title = `Kính mời: ${guestName} tham dự lễ ${partText} của ${coupleNames}`;
 
         // Nội dung phụ (OG Description): Lời gửi, ngày giờ và địa điểm tổ chức
+        const hasTiecNhaGai = invitation?.tiecNhaGai?.enabled !== false &&
+            Boolean(invitation?.tiecNhaGai?.address || invitation?.tiecNhaGai?.locationName || invitation?.tiecNhaGai?.mapUrl || invitation?.tiecNhaGai?.dateSolar);
         const eventData = partText === 'vu quy'
-            ? (invitation?.vuQuy?.enabled ? invitation?.vuQuy : invitation?.tiecCuoi)
+            ? (hasTiecNhaGai ? invitation.tiecNhaGai : (invitation?.vuQuy?.enabled ? invitation?.vuQuy : invitation?.tiecCuoi))
             : (invitation?.thanhHon?.enabled ? invitation?.thanhHon : invitation?.tiecCuoi);
 
         const timeStr = eventData?.time ? `vào lúc ${eventData.time}` : '';
@@ -1129,6 +1157,8 @@ exports.getInvitationShareSeo = async (req, res) => {
         const targetPath = `/thiep-moi/${invitation?.invitationId || id}`;
         const queryParams = new URLSearchParams();
         if (rawGuest) queryParams.set('guest', rawGuest);
+        if (req.query.type) queryParams.set('type', String(req.query.type));
+        if (req.query.side) queryParams.set('side', String(req.query.side));
         if (req.query.greeting || req.query.msg) queryParams.set('greeting', req.query.greeting || req.query.msg);
         if (req.query.avatar) queryParams.set('avatar', req.query.avatar);
         const queryString = queryParams.toString();
@@ -1772,6 +1802,14 @@ exports.adminCreateInvitationFromContract = async (req, res) => {
                 enabled: true,
                 title: 'LỄ VU QUY',
                 time: '08:30',
+                dateSolar: ngayAnHoiStr || ngayCuoiStr,
+                locationName: 'Tư Gia Nhà Gái',
+                address: contract.khachHang2?.diaChi || contract.cacNgay?.diaDiemChup || ''
+            },
+            tiecNhaGai: {
+                enabled: true,
+                title: 'TIỆC MỜI NHÀ GÁI',
+                time: '11:00',
                 dateSolar: ngayAnHoiStr || ngayCuoiStr,
                 locationName: 'Tư Gia Nhà Gái',
                 address: contract.khachHang2?.diaChi || contract.cacNgay?.diaDiemChup || ''

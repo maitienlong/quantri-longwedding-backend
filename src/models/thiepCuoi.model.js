@@ -86,6 +86,20 @@ const thiepCuoiSchema = new mongoose.Schema({
         address: { type: String, default: "" },
         mapUrl: { type: String, default: "" }
     },
+    tiecNhaGai: {
+        enabled: { type: Boolean, default: true },
+        title: { type: String, default: "TIỆC MỜI NHÀ GÁI" },
+        time: { type: String, default: "11:00" },
+        dateSolar: { type: String, default: "" },
+        dateLunarText: { type: String, default: "" },
+        locationName: { type: String, default: "Tư Gia Nhà Gái" },
+        address: { type: String, default: "" },
+        mapUrl: { type: String, default: "" },
+        resolvedMapUrl: { type: String, default: "" },
+        mapLat: { type: mongoose.Schema.Types.Mixed, default: "" },
+        mapLng: { type: mongoose.Schema.Types.Mixed, default: "" },
+        manualCoordsText: { type: String, default: "" }
+    },
     thanhHon: {
         enabled: { type: Boolean, default: true },
         title: { type: String, default: "LỄ THÀNH HÔN" },
